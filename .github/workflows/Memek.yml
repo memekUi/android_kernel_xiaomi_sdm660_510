@@ -1,0 +1,46 @@
+name: Build Kernel 5.10 Whyred
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache curl flex \
+            g++-multilib gcc-multilib git gnupg gperf libncurses5-dev \
+            libssl-dev python3 rsync unzip zip
+
+      - name: Setup NDK r27d
+        run: |
+          wget https://dl.google.com/android/repository/android-ndk-r27d-linux.zip
+          unzip -q android-ndk-r27d-linux.zip
+          echo "ANDROID_NDK=$PWD/android-ndk-r27d" >> $GITHUB_ENV
+
+      - name: Setup toolchain path
+        run: |
+          echo "$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin" >> $GITHUB_PATH
+
+      - name: Build
+        run: |
+          make O=out-whyred-ack ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+            CROSS_COMPILE=aarch64-linux-gnu- LOCALVERSION= -j$(nproc) \
+            Image.gz qcom/sdm636-xiaomi-whyred.dtb
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-5.10-whyred
+          path: |
+            out-whyred-ack/arch/arm64/boot/Image.gz
+            out-whyred-ack/arch/arm64/boot/dts/qcom/sdm636-xiaomi-whyred.dtb
