@@ -36,9 +36,8 @@ jobs:
         run: |
           make O=out-whyred-ack ARCH=arm64 whyred_ack_defconfig
 
-          # Patch cmdline & driver inti wajib built-in (=y)
           ./scripts/config --file out-whyred-ack/.config \
-            --set-str CMDLINE "console=ttyMSM0,115200n8" \
+            --set-str CMDLINE "console=ttyMSM0,115200,n8" \
             --disable CMDLINE_FORCE \
             --enable EXT4_FS \
             --enable F2FS_FS \
@@ -108,9 +107,6 @@ jobs:
           ../magiskboot unpack boot.img
           ls -lh kernel dtb ramdisk.cpio 2>/dev/null || ls -lh
 
-          echo "=== INFO STOCK BOOT ==="
-          ../magiskboot info boot.img
-
           echo "=== STOCK DTB NODES ==="
           if [ -f dtb ]; then
             dtc -I dtb -O dts dtb 2>/dev/null | grep -E "^\s*[a-zA-Z0-9_,.-]+\s*(@|\{)" | head -n 60 || true
@@ -135,8 +131,6 @@ jobs:
           dtc -I dtb -O dts dtb 2>/dev/null | grep -E "^\s*[a-zA-Z0-9_,.-]+\s*(@|\{)" | head -n 60 || true
 
           ../magiskboot repack boot.img new-boot-510.img
-          echo "=== INFO NEW 5.10 BOOT ==="
-          ../magiskboot info new-boot-510.img
           ls -lh new-boot-510.img
 
       - name: Upload artifacts
