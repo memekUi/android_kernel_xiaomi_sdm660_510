@@ -41,14 +41,17 @@ jobs:
             CROSS_COMPILE=aarch64-linux-gnu- LOCALVERSION= -j$(nproc) \
             Image.gz-dtb
 
+      - name: Check output
+        run: |
+          ls -lh out-whyred-ack/arch/arm64/boot/Image.gz-dtb
+
       - name: Setup AnyKernel3
         run: |
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ak3
           rm -rf ak3/.git ak3/README.md ak3/*placeholder
-          rm -f ak3/Image* ak3/zImage* ak3/dtb* ak3/Image.gz-dtb
+          rm -f ak3/Image* ak3/zImage* ak3/dtb*
           rm -rf ak3/modules
 
-          # Copy hasil build yang sudah benar
           cp out-whyred-ack/arch/arm64/boot/Image.gz-dtb ak3/Image.gz-dtb
 
           cat > ak3/anykernel.sh << 'EOF'
@@ -65,14 +68,12 @@ jobs:
           supported.patchlevels=
           '; }
 
-          BLOCK=auto;
-          IS_SLOT_DEVICE=0;
-          RAMDISK_COMPRESSION=auto;
+          block=/dev/block/bootdevice/by-name/boot;
+          is_slot_device=0;
+          ramdisk_compression=auto;
           EOF
 
-          echo "=== isi folder ak3 ==="
-          ls -lah ak3
-          echo "=== isi anykernel.sh ==="
+          echo "=== anykernel.sh ==="
           cat ak3/anykernel.sh
 
       - name: Zip AnyKernel3
@@ -80,10 +81,7 @@ jobs:
           cd ak3
           zip -r9 ../kernel-5.10-whyred-ak3-test.zip * -x ".git/*" "README.md" "*placeholder"
           cd ..
-          echo "=== ukuran zip ==="
           ls -lh kernel-5.10-whyred-ak3-test.zip
-          echo "=== isi zip ==="
-          unzip -l kernel-5.10-whyred-ak3-test.zip
 
       - name: Upload flashable zip
         uses: actions/upload-artifact@v4
