@@ -34,16 +34,24 @@ jobs:
       - name: Generate defconfig
         run: |
           make O=out-whyred-ack ARCH=arm64 whyred_ack_defconfig
+          make O=out-whyred-ack ARCH=arm64 olddefconfig
 
-      - name: Build Kernel (Image.gz-dtb)
+      - name: Check config
+        run: |
+          grep -E "CONFIG_BUILD_ARM64_APPENDED_DTB_IMAGE|CONFIG_BUILD_ARM64_APPENDED_DTB_IMAGE_NAMES" out-whyred-ack/.config || true
+
+      - name: Build Kernel + DTB (manual)
         run: |
           make O=out-whyred-ack ARCH=arm64 LLVM=1 LLVM_IAS=1 \
             CROSS_COMPILE=aarch64-linux-gnu- LOCALVERSION= -j$(nproc) \
-            Image.gz-dtb
+            Image.gz qcom/sdm636-xiaomi-whyred.dtb
 
-      - name: Check output
+      - name: Combine Image.gz-dtb
         run: |
-          ls -lh out-whyred-ack/arch/arm64/boot/Image.gz-dtb
+          cat out-whyred-ack/arch/arm64/boot/Image.gz \
+              out-whyred-ack/arch/arm64/boot/dts/qcom/sdm636-xiaomi-whyred.dtb \
+              > Image.gz-dtb
+          ls -lh Image.gz-dtb
 
       - name: Setup AnyKernel3
         run: |
@@ -52,7 +60,7 @@ jobs:
           rm -f ak3/Image* ak3/zImage* ak3/dtb*
           rm -rf ak3/modules
 
-          cp out-whyred-ack/arch/arm64/boot/Image.gz-dtb ak3/Image.gz-dtb
+          cp Image.gz-dtb ak3/Image.gz-dtb
 
           cat > ak3/anykernel.sh << 'EOF'
           properties() { '
@@ -72,9 +80,6 @@ jobs:
           is_slot_device=0;
           ramdisk_compression=auto;
           EOF
-
-          echo "=== anykernel.sh ==="
-          cat ak3/anykernel.sh
 
       - name: Zip AnyKernel3
         run: |
