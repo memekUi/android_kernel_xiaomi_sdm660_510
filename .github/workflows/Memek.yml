@@ -37,7 +37,7 @@ jobs:
           make O=out-whyred-ack ARCH=arm64 whyred_ack_defconfig
 
           ./scripts/config --file out-whyred-ack/.config \
-            --set-str CMDLINE "console=ttyMSM0,115200,n8" \
+            --set-str CMDLINE "console=ttyMSM0,115200,n8 console=tty0" \
             --disable CMDLINE_FORCE \
             --enable EXT4_FS \
             --enable F2FS_FS \
@@ -60,6 +60,10 @@ jobs:
             --enable PSTORE_PMSG \
             --enable FB \
             --enable FB_SIMPLE \
+            --enable VT \
+            --enable VT_CONSOLE \
+            --enable HW_CONSOLE \
+            --enable DUMMY_CONSOLE \
             --enable FRAMEBUFFER_CONSOLE \
             --enable FONT_8x16 \
             --enable SERIAL_MSM \
@@ -81,7 +85,7 @@ jobs:
 
       - name: Check critical config
         run: |
-          grep -E "CONFIG_CMDLINE|CONFIG_FB_SIMPLE|CONFIG_FRAMEBUFFER_CONSOLE|CONFIG_FONT_8x16|CONFIG_EXT4_FS|CONFIG_F2FS_FS|CONFIG_MMC_SDHCI_MSM|CONFIG_DRM_MSM|CONFIG_BLK_DEV_INITRD|CONFIG_ANDROID_BINDER_IPC|CONFIG_PSTORE|CONFIG_SERIAL_MSM_CONSOLE" out-whyred-ack/.config || true
+          grep -E "CONFIG_CMDLINE|CONFIG_FB_SIMPLE|CONFIG_VT|CONFIG_VT_CONSOLE|CONFIG_FRAMEBUFFER_CONSOLE|CONFIG_FONT_8x16|CONFIG_EXT4_FS|CONFIG_F2FS_FS|CONFIG_MMC_SDHCI_MSM|CONFIG_DRM_MSM|CONFIG_BLK_DEV_INITRD|CONFIG_ANDROID_BINDER_IPC|CONFIG_PSTORE|CONFIG_SERIAL_MSM_CONSOLE" out-whyred-ack/.config || true
 
       - name: Build Kernel + DTB
         run: |
@@ -243,11 +247,23 @@ jobs:
 
           echo "=== PREPARE 5.10 RAW REPACK ==="
           cd ../work_510
-          ../magiskboot unpack boot.img
+          ../magiskboot unpack -h boot.img
+          python3 - << 'EOF'
+          import re
+          p = 'header'
+          s = open(p).read()
+          if 'console=tty0' not in s:
+              s = re.sub(r'(CMDLINE\s+\[.*?)(\])', r'\1 console=tty0 fbcon=map:0\2', s, count=1)
+          open(p, 'w').write(s)
+          print('=== HEADER CMDLINE ===')
+          for line in s.splitlines():
+              if 'CMDLINE' in line:
+                  print(line)
+          EOF
+
           rm -f kernel kernel_dtb
           cp ../out-whyred-ack/arch/arm64/boot/Image.gz kernel
           cp ../out-whyred-ack/arch/arm64/boot/dts/qcom/sdm636-xiaomi-whyred.dtb kernel_dtb
-          ls -lh kernel kernel_dtb
 
           echo "=== 5.10 DTB INSPECT ==="
           dtc -I dtb -O dts kernel_dtb > 510.dts 2>/dev/null
@@ -257,12 +273,12 @@ jobs:
           ls -lh ../work_stock/kernel_dtb kernel_dtb
 
           ../magiskboot repack boot.img new-boot-510-raw.img
+
           echo "=== VERIFY RAW REPACK ==="
           mkdir -p ../work_verify/raw
           cp new-boot-510-raw.img ../work_verify/raw/
           cd ../work_verify/raw
-          ../../magiskboot unpack new-boot-510-raw.img | grep -E "HEADER_VER|KERNEL_SZ|KERNEL_DTB_SZ|KERNEL_FMT|RAMDISK_FMT" || true
-          ls -lh kernel_dtb 2>/dev/null || true
+          ../../magiskboot unpack new-boot-510-raw.img | grep -E "HEADER_VER|KERNEL_SZ|KERNEL_DTB_SZ|KERNEL_FMT|RAMDISK_FMT|CMDLINE" || true
 
           echo "=== BUILD QCDT 5.10 ==="
           cd ../..
@@ -279,12 +295,12 @@ jobs:
           cd work_510
           cp ../510_qcdt.dtb kernel_dtb
           ../magiskboot repack boot.img new-boot-510-qcdt.img
+
           echo "=== VERIFY QCDT REPACK ==="
           mkdir -p ../work_verify/qcdt
           cp new-boot-510-qcdt.img ../work_verify/qcdt/
           cd ../work_verify/qcdt
-          ../../magiskboot unpack new-boot-510-qcdt.img | grep -E "HEADER_VER|KERNEL_SZ|KERNEL_DTB_SZ|KERNEL_FMT|RAMDISK_FMT" || true
-          ls -lh kernel_dtb 2>/dev/null || true
+          ../../magiskboot unpack new-boot-510-qcdt.img | grep -E "HEADER_VER|KERNEL_SZ|KERNEL_DTB_SZ|KERNEL_FMT|RAMDISK_FMT|CMDLINE" || true
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
