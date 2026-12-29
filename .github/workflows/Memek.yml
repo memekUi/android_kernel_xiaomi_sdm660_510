@@ -47,9 +47,7 @@ jobs:
             --enable MMC_SDHCI \
             --enable MMC_SDHCI_MSM \
             --enable DRM \
-            --enable DRM_MSM \
-            --enable DRM_MSM_DSI \
-            --enable DRM_PANEL_SYNAPTICS_TD4310 \
+            --disable DRM_MSM \
             --enable BLK_DEV_INITRD \
             --enable RD_GZIP \
             --enable ANDROID_BINDER_IPC \
@@ -179,11 +177,8 @@ jobs:
           ../magiskboot unpack boot.img
           ../magiskboot unpack -h boot.img
 
-          if grep -qE "^cmdline[[:space:]]*=" header; then
-            sed -i -E 's|^(cmdline[[:space:]]*=.*)|\1 console=tty0 fbcon=map:0 ignore_loglevel loglevel=8|' header
-          else
-            echo "cmdline=console=ttyMSM0,115200,n8 console=tty0 fbcon=map:0 ignore_loglevel loglevel=8" >> header
-          fi
+          sed -i -E '/^cmdline=/{s/ sched_enable_hmp=1 sched_enable_power_aware=1//; s/$/ console=tty0 ignore_loglevel clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=5/}' header
+
           echo "--- header cmdline ---"
           grep -i cmdline header || true
 
@@ -210,12 +205,24 @@ jobs:
           ../magiskboot repack boot.img new-boot-510-qcdt-pstore.img
           ls -lh new-boot-510-qcdt-pstore.img
 
+      - name: Repack boot reader 4.4 (ramoops)
+        run: |
+          set -e
+          mkdir -p work_reader
+          cp work_stock/boot.img work_reader/boot.img
+          cd work_reader
+          ../magiskboot unpack -h boot.img
+          sed -i -E '/^cmdline=/{s/ (earlycon|msm_rtb\.filter|ehci-hcd\.park|user_debug|androidboot\.console)=[^ ]*//g; s/$/ ramoops.mem_address=0xa0000000 ramoops.mem_size=0x400000 ramoops.record_size=0x20000 ramoops.console_size=0x20000 ramoops.pmsg_size=0x20000 ramoops.ftrace_size=0/}' header
+          grep '^cmdline=' header
+          ../magiskboot repack boot.img boot-reader.img
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: boot-whyred-pstore-outputs
           path: |
             work_510/new-boot-510-qcdt-pstore.img
+            work_reader/boot-reader.img
             work_stock/stock_first.dts
             work_510/510.dts
             work_510/510_with_ids.dts
