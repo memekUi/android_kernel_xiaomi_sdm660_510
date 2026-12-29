@@ -32,26 +32,40 @@ jobs:
         run: |
           echo "$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin" >> $GITHUB_PATH
 
-      - name: Generate defconfig + patch critical config
+      - name: Generate defconfig (minimal debug)
         run: |
           make O=out-whyred-ack ARCH=arm64 whyred_ack_defconfig
 
           ./scripts/config --file out-whyred-ack/.config \
-            --set-str CMDLINE "console=ttyMSM0,115200,n8 console=tty0" \
+            --set-str CMDLINE "console=tty0 fbcon=map:0 ignore_loglevel loglevel=8" \
             --disable CMDLINE_FORCE \
-            --enable EXT4_FS \
-            --enable F2FS_FS \
-            --enable MMC \
-            --enable MMC_BLOCK \
-            --enable MMC_SDHCI \
-            --enable MMC_SDHCI_MSM \
-            --enable DRM \
-            --enable DRM_MSM \
-            --enable DRM_MSM_DSI \
-            --enable DRM_PANEL_SYNAPTICS_TD4310 \
+            --enable CMDLINE_FROM_BOOTLOADER \
+            --disable EXT4_FS \
+            --disable F2FS_FS \
+            --disable MMC \
+            --disable MMC_BLOCK \
+            --disable MMC_SDHCI \
+            --disable MMC_SDHCI_MSM \
+            --disable DRM \
+            --disable DRM_MSM \
+            --disable USB_DWC3 \
+            --disable USB_DWC3_QCOM \
+            --disable PHY_QCOM_QUSB2 \
+            --disable USB_STORAGE \
+            --disable SPMI_MSM_PMIC_ARB \
+            --disable MFD_SPMI_PMIC \
+            --disable QCOM_SPMI_REGULATOR \
+            --disable QCOM_SMD_RPM \
+            --disable REGULATOR_QCOM_SMD_RPM \
+            --disable QCOM_SMEM \
+            --disable QCOM_SCM \
+            --disable RPMSG_QCOM_GLINK_RPM \
+            --disable QCOM_GLINK_SMEM \
+            --disable ARM_SMMU \
+            --disable QCOM_IOMMU \
+            --disable PINCTRL_MSM \
             --enable BLK_DEV_INITRD \
             --enable RD_GZIP \
-            --enable ANDROID_BINDER_IPC \
             --enable DEVTMPFS \
             --enable TMPFS \
             --enable PSTORE \
@@ -68,24 +82,13 @@ jobs:
             --enable FONT_8x16 \
             --enable SERIAL_MSM \
             --enable SERIAL_MSM_CONSOLE \
-            --enable ARCH_QCOM \
-            --enable PINCTRL_MSM \
-            --enable QCOM_SMD_RPM \
-            --enable REGULATOR_QCOM_SMD_RPM \
-            --enable SPMI_MSM_PMIC_ARB \
-            --enable MFD_SPMI_PMIC \
-            --enable QCOM_SPMI_REGULATOR \
-            --enable QCOM_SCM \
-            --enable USB_DWC3 \
-            --enable USB_DWC3_QCOM \
-            --enable PHY_QCOM_QUSB2 \
-            --enable USB_STORAGE || true
+            --enable ARCH_QCOM || true
 
           make O=out-whyred-ack ARCH=arm64 olddefconfig
 
       - name: Check critical config
         run: |
-          grep -E "CONFIG_CMDLINE|CONFIG_FB_SIMPLE|CONFIG_VT|CONFIG_VT_CONSOLE|CONFIG_FRAMEBUFFER_CONSOLE|CONFIG_FONT_8x16|CONFIG_EXT4_FS|CONFIG_F2FS_FS|CONFIG_MMC_SDHCI_MSM|CONFIG_DRM_MSM|CONFIG_BLK_DEV_INITRD|CONFIG_ANDROID_BINDER_IPC|CONFIG_PSTORE|CONFIG_SERIAL_MSM_CONSOLE" out-whyred-ack/.config || true
+          grep -E "CONFIG_CMDLINE|CONFIG_CMDLINE_FROM_BOOTLOADER|CONFIG_FB_SIMPLE|CONFIG_VT=|CONFIG_VT_CONSOLE|CONFIG_FRAMEBUFFER_CONSOLE|CONFIG_FONT_8x16|CONFIG_PSTORE|CONFIG_SERIAL_MSM_CONSOLE|CONFIG_DRM_MSM|CONFIG_MMC_SDHCI_MSM|CONFIG_QCOM_SCM|CONFIG_ARM_SMMU" out-whyred-ack/.config || true
 
       - name: Build Kernel + DTB
         run: |
@@ -102,6 +105,7 @@ jobs:
 
       - name: Diagnose & Repack
         run: |
+          set -e
           rm -rf work_stock work_510 work_verify
           mkdir -p work_stock work_510 work_verify
 
@@ -115,12 +119,6 @@ jobs:
           cd work_stock
           ../magiskboot unpack boot.img
           ls -lh kernel kernel_dtb ramdisk.cpio 2>/dev/null || ls -lh
-
-          echo "=== MAGIC DTB STOCK vs 5.10 ==="
-          echo -n "stock kernel_dtb magic: "
-          od -An -tx1 -N16 kernel_dtb
-          echo -n "5.10 dtb magic        : "
-          od -An -tx1 -N16 ../out-whyred-ack/arch/arm64/boot/dts/qcom/sdm636-xiaomi-whyred.dtb
 
           cat > ../qcdt_tool.py << 'PYEOF'
           import sys, struct
@@ -166,9 +164,6 @@ jobs:
               if q:
                   ver, num, hl, es, entries = q
                   print(f"QCDT detected: version={ver}, num_entries={num}, header_len={hl}, entry_size={es}")
-                  for idx, (eo, off, sz) in enumerate(entries):
-                      if idx < 10:
-                          print(f"  entry[{idx}] off={off} size={sz}")
                   _, off, sz = entries[0]
                   fdt = data[off:off+sz]
               else:
@@ -236,8 +231,6 @@ jobs:
 
           echo "=== STOCK DTB INSPECT ==="
           python3 ../qcdt_tool.py extract kernel_dtb stock_first.dtb
-
-          echo "=== DECOMPILE STOCK FIRST FDT ==="
           dtc -I dtb -O dts stock_first.dtb > stock_first.dts 2>/dev/null || true
           grep -E "qcom,msm-id|qcom,board-id|qcom,pmic-id|arm,armv8-timer" stock_first.dts | head -n 40 || true
 
@@ -245,7 +238,7 @@ jobs:
           ../magiskboot repack boot.img new-boot-stock.img
           ls -lh new-boot-stock.img
 
-          echo "=== PREPARE 5.10 RAW REPACK ==="
+          echo "=== PREPARE 5.10 DEBUG REPACK ==="
           cd ../work_510
           ../magiskboot unpack -h boot.img
           python3 - << 'EOF'
@@ -253,7 +246,7 @@ jobs:
           p = 'header'
           s = open(p).read()
           if 'console=tty0' not in s:
-              s = re.sub(r'(CMDLINE\s+\[.*?)(\])', r'\1 console=tty0 fbcon=map:0\2', s, count=1)
+              s = re.sub(r'(CMDLINE\s+\[.*?)(\])', r'\1 console=tty0 fbcon=map:0 ignore_loglevel loglevel=8\2', s, count=1)
           open(p, 'w').write(s)
           print('=== HEADER CMDLINE ===')
           for line in s.splitlines():
@@ -272,15 +265,7 @@ jobs:
           echo "=== COMPARE DTB SIZE ==="
           ls -lh ../work_stock/kernel_dtb kernel_dtb
 
-          ../magiskboot repack boot.img new-boot-510-raw.img
-
-          echo "=== VERIFY RAW REPACK ==="
-          mkdir -p ../work_verify/raw
-          cp new-boot-510-raw.img ../work_verify/raw/
-          cd ../work_verify/raw
-          ../../magiskboot unpack new-boot-510-raw.img | grep -E "HEADER_VER|KERNEL_SZ|KERNEL_DTB_SZ|KERNEL_FMT|RAMDISK_FMT|CMDLINE" || true
-
-          echo "=== BUILD QCDT 5.10 ==="
+          echo "=== BUILD QCDT 5.10 DEBUG ==="
           cd ../..
           python3 qcdt_tool.py inject work_stock/stock_first.dts work_510/510.dts 510_with_ids.dts
           dtc -I dts -O dtb -o 510_with_ids.dtb 510_with_ids.dts
@@ -294,22 +279,21 @@ jobs:
 
           cd work_510
           cp ../510_qcdt.dtb kernel_dtb
-          ../magiskboot repack boot.img new-boot-510-qcdt.img
+          ../magiskboot repack boot.img new-boot-510-qcdt-debug.img
 
-          echo "=== VERIFY QCDT REPACK ==="
+          echo "=== VERIFY QCDT DEBUG REPACK ==="
           mkdir -p ../work_verify/qcdt
-          cp new-boot-510-qcdt.img ../work_verify/qcdt/
+          cp new-boot-510-qcdt-debug.img ../work_verify/qcdt/
           cd ../work_verify/qcdt
-          ../../magiskboot unpack new-boot-510-qcdt.img | grep -E "HEADER_VER|KERNEL_SZ|KERNEL_DTB_SZ|KERNEL_FMT|RAMDISK_FMT|CMDLINE" || true
+          ../../magiskboot unpack -h new-boot-510-qcdt-debug.img | grep -E "HEADER_VER|KERNEL_SZ|KERNEL_DTB_SZ|KERNEL_FMT|RAMDISK_FMT|CMDLINE" || true
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: boot-whyred-outputs
+          name: boot-whyred-debug-outputs
           path: |
             work_stock/new-boot-stock.img
-            work_510/new-boot-510-raw.img
-            work_510/new-boot-510-qcdt.img
+            work_510/new-boot-510-qcdt-debug.img
             work_stock/stock_first.dts
             work_510/510.dts
             work_510/510_with_ids.dts
