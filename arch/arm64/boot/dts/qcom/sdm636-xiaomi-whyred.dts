@@ -46,7 +46,7 @@
 		 * simplefb + fbcon render the kernel log on screen. */
 		framebuffer@9d400000 {
 			compatible = "simple-framebuffer";
-			reg = <0x0 0x9d400000 0x0 0x8e6000>;
+			reg = <0x0 0x9d400000 0x0 0x8e6200>;
 			width = <1080>;
 			height = <2160>;
 			stride = <4320>;
@@ -136,7 +136,7 @@
 
 		/* Bootloader splash framebuffer region, from the CAF DTB. */
 		splash_region@9d400000 {
-			reg = <0x0 0x9d400000 0x0 0x23ff000>;
+			reg = <0x0 0x9d400000 0x0 0x2c00000>;
 			label = "cont_splash_mem";
 		};
 	};
