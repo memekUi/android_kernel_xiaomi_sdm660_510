@@ -19,7 +19,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y bc bison build-essential ccache curl flex \
             g++-multilib gcc-multilib git gnupg gperf libncurses5-dev \
-            libssl-dev python3 rsync unzip zip libelf-dev cpio kmod dwarves
+            libssl-dev python3 rsync unzip zip libelf-dev cpio kmod
 
       - name: Setup NDK r27d
         run: |
@@ -35,21 +35,11 @@ jobs:
         run: |
           make O=out-whyred-ack ARCH=arm64 whyred_ack_defconfig
 
-      - name: Check config (pstore/cmdline/modules)
-        run: |
-          grep -E "CONFIG_MODULES=|CONFIG_CMDLINE=|CONFIG_PSTORE" out-whyred-ack/.config || true
-
       - name: Build Kernel + DTB
         run: |
           make O=out-whyred-ack ARCH=arm64 LLVM=1 LLVM_IAS=1 \
             CROSS_COMPILE=aarch64-linux-gnu- LOCALVERSION= -j$(nproc) \
             Image.gz qcom/sdm636-xiaomi-whyred.dtb
-
-      - name: Build Modules
-        run: |
-          make O=out-whyred-ack ARCH=arm64 LLVM=1 LLVM_IAS=1 \
-            CROSS_COMPILE=aarch64-linux-gnu- LOCALVERSION= -j$(nproc) \
-            modules
 
       - name: Combine Image.gz-dtb
         run: |
@@ -58,21 +48,18 @@ jobs:
               > Image.gz-dtb
           ls -lh Image.gz-dtb
 
-      - name: Setup AnyKernel3 + Modules
+      - name: Setup AnyKernel3 (No Modules)
         run: |
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ak3
           rm -f ak3/Image* ak3/zImage* ak3/dtb
           cp Image.gz-dtb ak3/
-          mkdir -p ak3/modules
-          find out-whyred-ack -name "*.ko" -exec cp -f {} ak3/modules/ \;
-          echo "Jumlah .ko: $(ls -1 ak3/modules/*.ko 2>/dev/null | wc -l)"
-          ls -lh ak3/modules | head -n 15
+          rm -rf ak3/modules
 
           cat > ak3/anykernel.sh << 'EOF'
           properties() { '
-          kernel.string=Kernel 5.10 Whyred WIP
+          kernel.string=Kernel 5.10 Whyred WIP Test
           do.devicecheck=1
-          do.modules=1
+          do.modules=0
           do.cleanup=1
           do.cleanuponabort=0
           device.name1=whyred
@@ -89,10 +76,10 @@ jobs:
       - name: Zip AnyKernel3
         run: |
           cd ak3
-          zip -r9 ../kernel-5.10-whyred-ak3.zip * -x .git README.md *placeholder
+          zip -r9 ../kernel-5.10-whyred-test.zip * -x .git README.md *placeholder
 
       - name: Upload flashable zip
         uses: actions/upload-artifact@v4
         with:
-          name: kernel-5.10-whyred-ak3
-          path: kernel-5.10-whyred-ak3.zip
+          name: kernel-5.10-whyred-test
+          path: kernel-5.10-whyred-test.zip
