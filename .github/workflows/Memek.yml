@@ -1,4 +1,4 @@
-name: Build Kernel 5.10 Whyred
+name: Repack Boot Image 5.10 Whyred
 
 on:
   workflow_dispatch:
@@ -36,11 +36,7 @@ jobs:
           make O=out-whyred-ack ARCH=arm64 whyred_ack_defconfig
           make O=out-whyred-ack ARCH=arm64 olddefconfig
 
-      - name: Check config
-        run: |
-          grep -E "CONFIG_BUILD_ARM64_APPENDED_DTB_IMAGE|CONFIG_BUILD_ARM64_APPENDED_DTB_IMAGE_NAMES" out-whyred-ack/.config || true
-
-      - name: Build Kernel + DTB (manual)
+      - name: Build Kernel + DTB
         run: |
           make O=out-whyred-ack ARCH=arm64 LLVM=1 LLVM_IAS=1 \
             CROSS_COMPILE=aarch64-linux-gnu- LOCALVERSION= -j$(nproc) \
@@ -53,43 +49,26 @@ jobs:
               > Image.gz-dtb
           ls -lh Image.gz-dtb
 
-      - name: Setup AnyKernel3
+      - name: Setup magiskboot
         run: |
-          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ak3
-          rm -rf ak3/.git ak3/README.md ak3/*placeholder
-          rm -f ak3/Image* ak3/zImage* ak3/dtb*
-          rm -rf ak3/modules
+          wget -q https://github.com/topjohnwu/Magisk/releases/download/v27.0/Magisk-v27.0.apk
+          unzip -j Magisk-v27.0.apk "lib/x86_64/libmagiskboot.so" -d .
+          mv libmagiskboot.so magiskboot
+          chmod +x magiskboot
 
-          cp Image.gz-dtb ak3/Image.gz-dtb
-
-          cat > ak3/anykernel.sh << 'EOF'
-          properties() { '
-          kernel.string=Kernel 5.10 Whyred WIP Test
-          do.devicecheck=0
-          do.modules=0
-          do.systemless=0
-          do.cleanup=1
-          do.cleanuponabort=0
-          device.name1=whyred
-          device.name2=whyred
-          supported.versions=
-          supported.patchlevels=
-          '; }
-
-          block=/dev/block/bootdevice/by-name/boot;
-          is_slot_device=0;
-          ramdisk_compression=auto;
-          EOF
-
-      - name: Zip AnyKernel3
+      - name: Repack boot.img
         run: |
-          cd ak3
-          zip -r9 ../kernel-5.10-whyred-ak3-test.zip * -x ".git/*" "README.md" "*placeholder"
-          cd ..
-          ls -lh kernel-5.10-whyred-ak3-test.zip
+          mkdir -p work
+          tar -xzf .github/workflows/boot.tar.gz -C work
+          ls -lh work
+          cd work
+          ../magiskboot unpack boot.img
+          cp ../Image.gz-dtb kernel
+          ../magiskboot repack boot.img new-boot.img
+          ls -lh new-boot.img
 
-      - name: Upload flashable zip
+      - name: Upload repacked boot.img
         uses: actions/upload-artifact@v4
         with:
-          name: kernel-5.10-whyred-test
-          path: kernel-5.10-whyred-ak3-test.zip
+          name: boot-5.10-whyred
+          path: work/new-boot.img
