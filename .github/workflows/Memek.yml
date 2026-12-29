@@ -1,4 +1,4 @@
-name: Repack Boot Image 5.10 Whyred
+name: Build & Repack Kernel 5.10 Whyred
 
 on:
   workflow_dispatch:
@@ -19,7 +19,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y bc bison build-essential ccache curl flex \
             g++-multilib gcc-multilib git gnupg gperf libncurses5-dev \
-            libssl-dev python3 rsync unzip zip libelf-dev cpio kmod
+            libssl-dev python3 rsync unzip zip libelf-dev cpio kmod \
+            device-tree-compiler
 
       - name: Setup NDK r27d
         run: |
@@ -31,23 +32,57 @@ jobs:
         run: |
           echo "$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin" >> $GITHUB_PATH
 
-      - name: Generate defconfig
+      - name: Generate defconfig + patch critical config
         run: |
           make O=out-whyred-ack ARCH=arm64 whyred_ack_defconfig
+
+          # Patch cmdline & driver inti wajib built-in (=y)
+          ./scripts/config --file out-whyred-ack/.config \
+            --set-str CMDLINE "console=ttyMSM0,115200n8" \
+            --disable CMDLINE_FORCE \
+            --enable EXT4_FS \
+            --enable F2FS_FS \
+            --enable MMC \
+            --enable MMC_BLOCK \
+            --enable MMC_SDHCI \
+            --enable MMC_SDHCI_MSM \
+            --enable DRM \
+            --enable DRM_MSM \
+            --enable BLK_DEV_INITRD \
+            --enable RD_GZIP \
+            --enable ANDROID_BINDER_IPC \
+            --enable DEVTMPFS \
+            --enable TMPFS \
+            --enable PSTORE \
+            --enable PSTORE_RAM \
+            --enable PSTORE_CONSOLE \
+            --enable PSTORE_PMSG \
+            --enable SERIAL_MSM \
+            --enable SERIAL_MSM_CONSOLE \
+            --enable ARCH_QCOM \
+            --enable PINCTRL_MSM \
+            --enable QCOM_SMD_RPM \
+            --enable REGULATOR_QCOM_SMD_RPM \
+            --enable SPMI_MSM_PMIC_ARB \
+            --enable MFD_SPMI_PMIC \
+            --enable QCOM_SPMI_REGULATOR \
+            --enable QCOM_SCM \
+            --enable USB_DWC3 \
+            --enable USB_DWC3_QCOM \
+            --enable PHY_QCOM_QUSB2 \
+            --enable USB_STORAGE || true
+
           make O=out-whyred-ack ARCH=arm64 olddefconfig
+
+      - name: Check critical config
+        run: |
+          grep -E "CONFIG_CMDLINE|CONFIG_EXT4_FS|CONFIG_F2FS_FS|CONFIG_MMC_SDHCI_MSM|CONFIG_DRM_MSM|CONFIG_BLK_DEV_INITRD|CONFIG_ANDROID_BINDER_IPC|CONFIG_PSTORE" out-whyred-ack/.config || true
 
       - name: Build Kernel + DTB
         run: |
           make O=out-whyred-ack ARCH=arm64 LLVM=1 LLVM_IAS=1 \
             CROSS_COMPILE=aarch64-linux-gnu- LOCALVERSION= -j$(nproc) \
             Image.gz qcom/sdm636-xiaomi-whyred.dtb
-
-      - name: Combine Image.gz-dtb
-        run: |
-          cat out-whyred-ack/arch/arm64/boot/Image.gz \
-              out-whyred-ack/arch/arm64/boot/dts/qcom/sdm636-xiaomi-whyred.dtb \
-              > Image.gz-dtb
-          ls -lh Image.gz-dtb
 
       - name: Setup magiskboot
         run: |
@@ -56,19 +91,58 @@ jobs:
           mv libmagiskboot.so magiskboot
           chmod +x magiskboot
 
-      - name: Repack boot.img
+      - name: Diagnose & Repack
         run: |
-          mkdir -p work
-          tar -xzf .github/workflows/boot.tar.gz -C work
-          ls -lh work
-          cd work
-          ../magiskboot unpack boot.img
-          cp ../Image.gz-dtb kernel
-          ../magiskboot repack boot.img new-boot.img
-          ls -lh new-boot.img
+          rm -rf work_stock work_510
+          mkdir -p work_stock work_510
 
-      - name: Upload repacked boot.img
+          tar -xzf .github/workflows/boot.tar.gz -C work_stock
+          if [ ! -f work_stock/boot.img ] && [ -f work_stock/BOOT.emmc.win ]; then
+            mv work_stock/BOOT.emmc.win work_stock/boot.img
+          fi
+
+          cp work_stock/boot.img work_510/boot.img
+
+          echo "=== UNPACK STOCK ==="
+          cd work_stock
+          ../magiskboot unpack boot.img
+          ls -lh kernel dtb ramdisk.cpio 2>/dev/null || ls -lh
+
+          echo "=== INFO STOCK BOOT ==="
+          ../magiskboot info boot.img
+
+          echo "=== STOCK DTB NODES ==="
+          if [ -f dtb ]; then
+            dtc -I dtb -O dts dtb 2>/dev/null | grep -E "^\s*[a-zA-Z0-9_,.-]+\s*(@|\{)" | head -n 60 || true
+          fi
+
+          echo "=== REPACK STOCK CONTROL ==="
+          ../magiskboot repack boot.img new-boot-stock.img
+          ls -lh new-boot-stock.img
+
+          echo "=== PREPARE 5.10 REPACK ==="
+          cd ../work_510
+          ../magiskboot unpack boot.img
+          rm -f kernel dtb
+          cp ../out-whyred-ack/arch/arm64/boot/Image.gz kernel
+          cp ../out-whyred-ack/arch/arm64/boot/dts/qcom/sdm636-xiaomi-whyred.dtb dtb
+          ls -lh kernel dtb
+
+          echo "=== COMPARE DTB SIZE ==="
+          ls -lh ../work_stock/dtb dtb 2>/dev/null || true
+
+          echo "=== 5.10 DTB NODES ==="
+          dtc -I dtb -O dts dtb 2>/dev/null | grep -E "^\s*[a-zA-Z0-9_,.-]+\s*(@|\{)" | head -n 60 || true
+
+          ../magiskboot repack boot.img new-boot-510.img
+          echo "=== INFO NEW 5.10 BOOT ==="
+          ../magiskboot info new-boot-510.img
+          ls -lh new-boot-510.img
+
+      - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: boot-5.10-whyred
-          path: work/new-boot.img
+          name: boot-whyred-outputs
+          path: |
+            work_stock/new-boot-stock.img
+            work_510/new-boot-510.img
