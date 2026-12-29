@@ -88,7 +88,7 @@ jobs:
 
       - name: Check critical config
         run: |
-          grep -E "CONFIG_CMDLINE|CONFIG_CMDLINE_FROM_BOOTLOADER|CONFIG_FB_SIMPLE|CONFIG_VT=|CONFIG_VT_CONSOLE|CONFIG_FRAMEBUFFER_CONSOLE|CONFIG_FONT_8x16|CONFIG_PSTORE|CONFIG_SERIAL_MSM_CONSOLE|CONFIG_DRM_MSM|CONFIG_MMC_SDHCI_MSM|CONFIG_QCOM_SCM|CONFIG_ARM_SMMU" out-whyred-ack/.config || true
+          grep -E "CONFIG_CMDLINE|CONFIG_FB_SIMPLE|CONFIG_VT=|CONFIG_VT_CONSOLE|CONFIG_FRAMEBUFFER_CONSOLE|CONFIG_FONT_8x16|CONFIG_PSTORE|CONFIG_SERIAL_MSM_CONSOLE" out-whyred-ack/.config || true
 
       - name: Build Kernel + DTB
         run: |
@@ -106,8 +106,8 @@ jobs:
       - name: Diagnose & Repack
         run: |
           set -e
-          rm -rf work_stock work_510 work_verify
-          mkdir -p work_stock work_510 work_verify
+          rm -rf work_stock work_510
+          mkdir -p work_stock work_510
 
           tar -xzf .github/workflows/boot.tar.gz -C work_stock
           if [ ! -f work_stock/boot.img ] && [ -f work_stock/BOOT.emmc.win ]; then
@@ -115,144 +115,80 @@ jobs:
           fi
           cp work_stock/boot.img work_510/boot.img
 
+          cat > qcdt_tool.py << 'PYEOF'
+          import sys, struct
+          FDT_MAGIC = b"\xd0\x0d\xfe\xed"
+          def u32(b,o): return struct.unpack_from("<I",b,o)[0]
+          def p32(b,o,v): struct.pack_into("<I",b,o,v)
+          def parse_qcdt(data):
+              if data[:4] != b"QCDT": return None
+              ver=u32(data,4); num=u32(data,8); fdt_off=data.find(FDT_MAGIC)
+              hl=es=None
+              for h in (16,12):
+                  if fdt_off > h and (fdt_off-h)%num==0:
+                      e=(fdt_off-h)//num
+                      if e>=16: hl,es=h,e; break
+              entries=[]
+              for i in range(num):
+                  eo=hl+i*es
+                  off=u32(data,eo+es-8); sz=u32(data,eo+es-4)
+                  entries.append((eo,off,sz))
+              return ver,num,hl,es,entries
+          def extract_first(data,out):
+              q=parse_qcdt(data)
+              fdt=data[q[4][0][1]:q[4][0][1]+q[4][0][2]] if q else data
+              open(out,"wb").write(fdt); print(f"FDT -> {out} ({len(fdt)}B)")
+          def wrap_qcdt(stock,new_fdt,out):
+              data=open(stock,"rb").read(); q=parse_qcdt(data)
+              ver,num,hl,es,entries=q; table_end=hl+num*es
+              prefix=bytearray(data[:table_end]); nf=open(new_fdt,"rb").read()
+              offset=(table_end+4095)&~4095; total=offset+len(nf)
+              for i in range(num):
+                  eo=hl+i*es; p32(prefix,eo+es-8,offset); p32(prefix,eo+es-4,len(nf))
+              if hl==16: p32(prefix,12,total)
+              out_b=bytearray(prefix); out_b.extend(b"\x00"*(offset-len(out_b))); out_b.extend(nf)
+              open(out,"wb").write(out_b); print(f"QCDT wrapped -> {out} ({len(out_b)}B)")
+          def inject_ids(stock_dts,target_dts,out_dts):
+              props=[]
+              for l in open(stock_dts):
+                  s=l.strip()
+                  if s.startswith(("qcom,msm-id","qcom,board-id","qcom,pmic-id")): props.append(l.rstrip())
+              out=[]; ins=False; have=open(target_dts).read()
+              for l in open(target_dts).read().splitlines():
+                  out.append(l)
+                  if not ins and l.strip()=="/ {":
+                      for p in props:
+                          if p.strip().split("=")[0].strip() not in have: out.append(p)
+                      ins=True
+              open(out_dts,"w").write("\n".join(out)+"\n"); print(f"Injected: {props}")
+          cmd=sys.argv[1]
+          if cmd=="extract": extract_first(open(sys.argv[2],"rb").read(), sys.argv[3])
+          elif cmd=="wrap": wrap_qcdt(sys.argv[2],sys.argv[3],sys.argv[4])
+          elif cmd=="inject": inject_ids(sys.argv[2],sys.argv[3],sys.argv[4])
+          PYEOF
+
           echo "=== UNPACK STOCK ==="
           cd work_stock
           ../magiskboot unpack boot.img
-          ls -lh kernel kernel_dtb ramdisk.cpio 2>/dev/null || ls -lh
+          ls -lh kernel kernel_dtb ramdisk.cpio
 
-          cat > ../qcdt_tool.py << 'PYEOF'
-          import sys, struct
-
-          FDT_MAGIC = b"\xd0\x0d\xfe\xed"
-
-          def u32(b, o):
-              return struct.unpack_from("<I", b, o)[0]
-
-          def p32(b, o, v):
-              struct.pack_into("<I", b, o, v)
-
-          def parse_qcdt(data):
-              if data[:4] != b"QCDT":
-                  return None
-              ver = u32(data, 4)
-              num = u32(data, 8)
-              fdt_off = data.find(FDT_MAGIC)
-              if fdt_off < 0:
-                  raise RuntimeError("No FDT magic found inside QCDT")
-              header_len = None
-              entry_size = None
-              for hl in (16, 12):
-                  if fdt_off > hl and (fdt_off - hl) % num == 0:
-                      es = (fdt_off - hl) // num
-                      if es >= 16:
-                          header_len = hl
-                          entry_size = es
-                          break
-              if header_len is None:
-                  raise RuntimeError(f"Cannot infer QCDT entry size (ver={ver}, num={num}, fdt_off={fdt_off})")
-              entries = []
-              base = header_len
-              for i in range(num):
-                  eo = base + i * entry_size
-                  dtb_offset = u32(data, eo + entry_size - 8)
-                  dtb_size = u32(data, eo + entry_size - 4)
-                  entries.append((eo, dtb_offset, dtb_size))
-              return ver, num, header_len, entry_size, entries
-
-          def extract_first(data, out_path):
-              q = parse_qcdt(data)
-              if q:
-                  ver, num, hl, es, entries = q
-                  print(f"QCDT detected: version={ver}, num_entries={num}, header_len={hl}, entry_size={es}")
-                  _, off, sz = entries[0]
-                  fdt = data[off:off+sz]
-              else:
-                  fdt = data
-              if fdt[:4] != FDT_MAGIC:
-                  raise RuntimeError("Extracted blob is not FDT")
-              with open(out_path, "wb") as f:
-                  f.write(fdt)
-              print(f"Extracted FDT to {out_path} ({len(fdt)} bytes)")
-
-          def wrap_qcdt(stock_qcdt_path, new_fdt_path, out_path):
-              data = open(stock_qcdt_path, "rb").read()
-              q = parse_qcdt(data)
-              if not q:
-                  raise RuntimeError("Stock file is not QCDT")
-              ver, num, hl, es, entries = q
-              table_end = hl + num * es
-              prefix = bytearray(data[:table_end])
-              new_fdt = open(new_fdt_path, "rb").read()
-              offset = (table_end + 4095) & ~4095
-              total_len = offset + len(new_fdt)
-              for i in range(num):
-                  eo = hl + i * es
-                  p32(prefix, eo + es - 8, offset)
-                  p32(prefix, eo + es - 4, len(new_fdt))
-              if hl == 16:
-                  p32(prefix, 12, total_len)
-              out = bytearray(prefix)
-              out.extend(b"\x00" * (offset - len(out)))
-              out.extend(new_fdt)
-              with open(out_path, "wb") as f:
-                  f.write(out)
-              print(f"Wrapped QCDT -> {out_path} (entries={num}, fdt_size={len(new_fdt)}, total={len(out)})")
-
-          def inject_ids(stock_dts, target_dts, out_dts):
-              stock = open(stock_dts).read().splitlines()
-              props = []
-              for line in stock:
-                  s = line.strip()
-                  if s.startswith("qcom,msm-id") or s.startswith("qcom,board-id") or s.startswith("qcom,pmic-id"):
-                      props.append(line)
-              target = open(target_dts).read().splitlines()
-              out = []
-              inserted = False
-              have = "\n".join(target)
-              for line in target:
-                  out.append(line)
-                  if not inserted and line.strip() == "/ {":
-                      for p in props:
-                          key = p.strip().split("=")[0].strip()
-                          if key not in have:
-                              out.append(p)
-                      inserted = True
-              open(out_dts, "w").write("\n".join(out) + "\n")
-              print(f"Injected props into {out_dts}: {props}")
-
-          cmd = sys.argv[1]
-          if cmd == "extract":
-              extract_first(open(sys.argv[2], "rb").read(), sys.argv[3])
-          elif cmd == "wrap":
-              wrap_qcdt(sys.argv[2], sys.argv[3], sys.argv[4])
-          elif cmd == "inject":
-              inject_ids(sys.argv[2], sys.argv[3], sys.argv[4])
-          PYEOF
-
-          echo "=== STOCK DTB INSPECT ==="
           python3 ../qcdt_tool.py extract kernel_dtb stock_first.dtb
           dtc -I dtb -O dts stock_first.dtb > stock_first.dts 2>/dev/null || true
-          grep -E "qcom,msm-id|qcom,board-id|qcom,pmic-id|arm,armv8-timer" stock_first.dts | head -n 40 || true
-
-          echo "=== REPACK STOCK CONTROL ==="
-          ../magiskboot repack boot.img new-boot-stock.img
-          ls -lh new-boot-stock.img
 
           echo "=== PREPARE 5.10 DEBUG REPACK ==="
           cd ../work_510
+          ../magiskboot unpack boot.img
           ../magiskboot unpack -h boot.img
-          python3 - << 'EOF'
-          import re
-          p = 'header'
-          s = open(p).read()
-          if 'console=tty0' not in s:
-              s = re.sub(r'(CMDLINE\s+\[.*?)(\])', r'\1 console=tty0 fbcon=map:0 ignore_loglevel loglevel=8\2', s, count=1)
-          open(p, 'w').write(s)
-          print('=== HEADER CMDLINE ===')
-          for line in s.splitlines():
-              if 'CMDLINE' in line:
-                  print(line)
-          EOF
+          echo "--- header awal ---"
+          cat header
+
+          if grep -q "^cmdline=" header; then
+            sed -i 's|^cmdline=.*|& console=tty0 fbcon=map:0 ignore_loglevel loglevel=8|' header
+          else
+            echo "cmdline=console=ttyMSM0,115200,n8 console=tty0 fbcon=map:0 ignore_loglevel loglevel=8" >> header
+          fi
+          echo "--- header setelah edit ---"
+          cat header
 
           rm -f kernel kernel_dtb
           cp ../out-whyred-ack/arch/arm64/boot/Image.gz kernel
@@ -260,39 +196,28 @@ jobs:
 
           echo "=== 5.10 DTB INSPECT ==="
           dtc -I dtb -O dts kernel_dtb > 510.dts 2>/dev/null
-          grep -E "arm,armv8-timer|qcom,msm-id|qcom,board-id|simple-framebuffer|ramoops" 510.dts | head -n 60 || true
-
-          echo "=== COMPARE DTB SIZE ==="
-          ls -lh ../work_stock/kernel_dtb kernel_dtb
+          grep -E "arm,armv8-timer|simple-framebuffer|ramoops|reg = <0x0 0x9d400000" 510.dts | head -n 30 || true
 
           echo "=== BUILD QCDT 5.10 DEBUG ==="
-          cd ../..
+          cd ..
           python3 qcdt_tool.py inject work_stock/stock_first.dts work_510/510.dts 510_with_ids.dts
           dtc -I dts -O dtb -o 510_with_ids.dtb 510_with_ids.dts
           if head -c 4 work_stock/kernel_dtb | grep -q "QCDT"; then
             python3 qcdt_tool.py wrap work_stock/kernel_dtb 510_with_ids.dtb 510_qcdt.dtb
           else
-            echo "Stock kernel_dtb is NOT QCDT; using FDT with injected IDs"
             cp 510_with_ids.dtb 510_qcdt.dtb
           fi
-          ls -lh 510_qcdt.dtb
 
           cd work_510
           cp ../510_qcdt.dtb kernel_dtb
           ../magiskboot repack boot.img new-boot-510-qcdt-debug.img
-
-          echo "=== VERIFY QCDT DEBUG REPACK ==="
-          mkdir -p ../work_verify/qcdt
-          cp new-boot-510-qcdt-debug.img ../work_verify/qcdt/
-          cd ../work_verify/qcdt
-          ../../magiskboot unpack -h new-boot-510-qcdt-debug.img | grep -E "HEADER_VER|KERNEL_SZ|KERNEL_DTB_SZ|KERNEL_FMT|RAMDISK_FMT|CMDLINE" || true
+          ls -lh new-boot-510-qcdt-debug.img
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: boot-whyred-debug-outputs
           path: |
-            work_stock/new-boot-stock.img
             work_510/new-boot-510-qcdt-debug.img
             work_stock/stock_first.dts
             work_510/510.dts
