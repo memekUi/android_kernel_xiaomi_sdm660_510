@@ -47,6 +47,8 @@ jobs:
             --enable MMC_SDHCI_MSM \
             --enable DRM \
             --enable DRM_MSM \
+            --enable DRM_MSM_DSI \
+            --enable DRM_PANEL_SYNAPTICS_TD4310 \
             --enable BLK_DEV_INITRD \
             --enable RD_GZIP \
             --enable ANDROID_BINDER_IPC \
@@ -56,6 +58,10 @@ jobs:
             --enable PSTORE_RAM \
             --enable PSTORE_CONSOLE \
             --enable PSTORE_PMSG \
+            --enable FB \
+            --enable FB_SIMPLE \
+            --enable FRAMEBUFFER_CONSOLE \
+            --enable FONT_8x16 \
             --enable SERIAL_MSM \
             --enable SERIAL_MSM_CONSOLE \
             --enable ARCH_QCOM \
@@ -75,7 +81,7 @@ jobs:
 
       - name: Check critical config
         run: |
-          grep -E "CONFIG_CMDLINE|CONFIG_EXT4_FS|CONFIG_F2FS_FS|CONFIG_MMC_SDHCI_MSM|CONFIG_DRM_MSM|CONFIG_BLK_DEV_INITRD|CONFIG_ANDROID_BINDER_IPC|CONFIG_PSTORE" out-whyred-ack/.config || true
+          grep -E "CONFIG_CMDLINE|CONFIG_FB_SIMPLE|CONFIG_FRAMEBUFFER_CONSOLE|CONFIG_FONT_8x16|CONFIG_EXT4_FS|CONFIG_F2FS_FS|CONFIG_MMC_SDHCI_MSM|CONFIG_DRM_MSM|CONFIG_BLK_DEV_INITRD|CONFIG_ANDROID_BINDER_IPC|CONFIG_PSTORE|CONFIG_SERIAL_MSM_CONSOLE" out-whyred-ack/.config || true
 
       - name: Build Kernel + DTB
         run: |
@@ -92,14 +98,14 @@ jobs:
 
       - name: Diagnose & Repack
         run: |
-          rm -rf work_stock work_510
-          mkdir -p work_stock work_510
+          set -e
+          rm -rf work_stock work_510 work_verify
+          mkdir -p work_stock work_510 work_verify
 
           tar -xzf .github/workflows/boot.tar.gz -C work_stock
           if [ ! -f work_stock/boot.img ] && [ -f work_stock/BOOT.emmc.win ]; then
             mv work_stock/BOOT.emmc.win work_stock/boot.img
           fi
-
           cp work_stock/boot.img work_510/boot.img
 
           echo "=== UNPACK STOCK ==="
@@ -107,31 +113,186 @@ jobs:
           ../magiskboot unpack boot.img
           ls -lh kernel dtb ramdisk.cpio 2>/dev/null || ls -lh
 
-          echo "=== STOCK DTB NODES ==="
-          if [ -f dtb ]; then
-            dtc -I dtb -O dts dtb 2>/dev/null | grep -E "^\s*[a-zA-Z0-9_,.-]+\s*(@|\{)" | head -n 60 || true
-          fi
+          echo "=== MAGIC DTB STOCK vs 5.10 ==="
+          echo -n "stock dtb magic: "
+          od -An -tx1 -N16 dtb
+          echo -n "5.10 dtb magic : "
+          od -An -tx1 -N16 ../out-whyred-ack/arch/arm64/boot/dts/qcom/sdm636-xiaomi-whyred.dtb
+
+          cat > ../qcdt_tool.py << 'PYEOF'
+          import sys, struct, os
+
+          FDT_MAGIC = b"\xd0\x0d\xfe\xed"
+
+          def u32(b, o):
+              return struct.unpack_from("<I", b, o)[0]
+
+          def p32(b, o, v):
+              struct.pack_into("<I", b, o, v)
+
+          def parse_qcdt(data):
+              if data[:4] != b"QCDT":
+                  return None
+              ver = u32(data, 4)
+              num = u32(data, 8)
+              fdt_off = data.find(FDT_MAGIC)
+              if fdt_off < 0:
+                  raise RuntimeError("No FDT magic found inside QCDT")
+              # Detect header_len (12 or 16) and entry_size
+              header_len = None
+              entry_size = None
+              for hl in (16, 12):
+                  if fdt_off > hl and (fdt_off - hl) % num == 0:
+                      es = (fdt_off - hl) // num
+                      if es >= 16:
+                          header_len = hl
+                          entry_size = es
+                          break
+              if header_len is None:
+                  raise RuntimeError(f"Cannot infer QCDT entry size (ver={ver}, num={num}, fdt_off={fdt_off})")
+              entries = []
+              base = header_len
+              for i in range(num):
+                  eo = base + i * entry_size
+                  dtb_offset = u32(data, eo + entry_size - 8)
+                  dtb_size = u32(data, eo + entry_size - 4)
+                  entries.append((eo, dtb_offset, dtb_size))
+              return ver, num, header_len, entry_size, entries
+
+          def extract_first(data, out_path):
+              q = parse_qcdt(data)
+              if q:
+                  ver, num, hl, es, entries = q
+                  eo, off, sz = entries[0]
+                  print(f"QCDT detected: version={ver}, num_entries={num}, header_len={hl}, entry_size={es}")
+                  for idx, (eo, off, sz) in enumerate(entries):
+                      if idx < 10:
+                          print(f"  entry[{idx}] off={off} size={sz}")
+                  fdt = data[off:off+sz]
+              else:
+                  fdt = data
+              if fdt[:4] != FDT_MAGIC:
+                  raise RuntimeError("Extracted blob is not FDT")
+              with open(out_path, "wb") as f:
+                  f.write(fdt)
+              print(f"Extracted FDT to {out_path} ({len(fdt)} bytes)")
+
+          def wrap_qcdt(stock_qcdt_path, new_fdt_path, out_path):
+              data = open(stock_qcdt_path, "rb").read()
+              q = parse_qcdt(data)
+              if not q:
+                  raise RuntimeError("Stock file is not QCDT")
+              ver, num, hl, es, entries = q
+              table_end = hl + num * es
+              prefix = bytearray(data[:table_end])
+              new_fdt = open(new_fdt_path, "rb").read()
+              offset = (table_end + 4095) & ~4095
+              total_len = offset + len(new_fdt)
+              # Point all entries to same new FDT
+              for i in range(num):
+                  eo = hl + i * es
+                  p32(prefix, eo + es - 8, offset)
+                  p32(prefix, eo + es - 4, len(new_fdt))
+              # Update total_size if header has it (v3 header_len == 16)
+              if hl == 16:
+                  p32(prefix, 12, total_len)
+              out = bytearray(prefix)
+              out.extend(b"\x00" * (offset - len(out)))
+              out.extend(new_fdt)
+              with open(out_path, "wb") as f:
+                  f.write(out)
+              print(f"Wrapped QCDT -> {out_path} (entries={num}, fdt_size={len(new_fdt)}, total={len(out)})")
+
+          def inject_ids(stock_dts, target_dts, out_dts):
+              stock = open(stock_dts).read().splitlines()
+              props = []
+              for line in stock:
+                  s = line.strip()
+                  if s.startswith("qcom,msm-id") or s.startswith("qcom,board-id") or s.startswith("qcom,pmic-id"):
+                      props.append(line)
+                      if s.endswith(";"):
+                          pass
+              target = open(target_dts).read().splitlines()
+              out = []
+              inserted = False
+              have = "\n".join(target)
+              for idx, line in enumerate(target):
+                  out.append(line)
+                  if not inserted and line.strip() == "/ {":
+                      for p in props:
+                          key = p.strip().split("=")[0].strip()
+                          if key not in have:
+                              out.append(p)
+                      inserted = True
+              open(out_dts, "w").write("\n".join(out) + "\n")
+              print(f"Injected props into {out_dts}: {props}")
+
+          cmd = sys.argv[1]
+          if cmd == "extract":
+              data = open(sys.argv[2], "rb").read()
+              extract_first(data, sys.argv[3])
+          elif cmd == "wrap":
+              wrap_qcdt(sys.argv[2], sys.argv[3], sys.argv[4])
+          elif cmd == "inject":
+              inject_ids(sys.argv[2], sys.argv[3], sys.argv[4])
+          else:
+              raise SystemExit(f"Unknown cmd {cmd}")
+          PYEOF
+
+          echo "=== STOCK DTB INSPECT ==="
+          python3 ../qcdt_tool.py extract dtb stock_first.dtb
+
+          echo "=== DECOMPILE STOCK FIRST FDT ==="
+          dtc -I dtb -O dts stock_first.dtb > stock_first.dts 2>/dev/null || true
+          grep -E "qcom,msm-id|qcom,board-id|qcom,pmic-id|timer|arm,armv8-timer" stock_first.dts | head -n 40 || true
 
           echo "=== REPACK STOCK CONTROL ==="
           ../magiskboot repack boot.img new-boot-stock.img
           ls -lh new-boot-stock.img
 
-          echo "=== PREPARE 5.10 REPACK ==="
+          echo "=== PREPARE 5.10 RAW REPACK ==="
           cd ../work_510
           ../magiskboot unpack boot.img
           rm -f kernel dtb
           cp ../out-whyred-ack/arch/arm64/boot/Image.gz kernel
           cp ../out-whyred-ack/arch/arm64/boot/dts/qcom/sdm636-xiaomi-whyred.dtb dtb
-          ls -lh kernel dtb
+
+          echo "=== 5.10 DTB INSPECT ==="
+          dtc -I dtb -O dts dtb > 510.dts 2>/dev/null
+          grep -E "timer|arm,armv8-timer|qcom,msm-id|qcom,board-id|simple-framebuffer|ramoops" 510.dts | head -n 60 || true
 
           echo "=== COMPARE DTB SIZE ==="
-          ls -lh ../work_stock/dtb dtb 2>/dev/null || true
+          ls -lh ../work_stock/dtb dtb
 
-          echo "=== 5.10 DTB NODES ==="
-          dtc -I dtb -O dts dtb 2>/dev/null | grep -E "^\s*[a-zA-Z0-9_,.-]+\s*(@|\{)" | head -n 60 || true
+          ../magiskboot repack boot.img new-boot-510-raw.img
+          echo "=== VERIFY RAW REPACK ==="
+          mkdir -p ../work_verify/raw
+          cp new-boot-510-raw.img ../work_verify/raw/
+          cd ../work_verify/raw
+          ../../magiskboot unpack new-boot-510-raw.img | grep -E "HEADER_VER|KERNEL_SZ|KERNEL_DTB_SZ|KERNEL_FMT|RAMDISK_FMT" || true
+          ls -lh dtb 2>/dev/null || true
 
-          ../magiskboot repack boot.img new-boot-510.img
-          ls -lh new-boot-510.img
+          echo "=== BUILD QCDT 5.10 ==="
+          cd ../..
+          python3 qcdt_tool.py inject work_stock/stock_first.dts work_510/510.dts 510_with_ids.dts
+          dtc -I dts -O dtb -o 510_with_ids.dtb 510_with_ids.dts
+          if head -c 4 work_stock/dtb | grep -q "QCDT"; then
+            python3 qcdt_tool.py wrap work_stock/dtb 510_with_ids.dtb 510_qcdt.dtb
+          else
+            echo "Stock DTB is NOT QCDT; skipping QCDT wrap, using FDT with IDs"
+            cp 510_with_ids.dtb 510_qcdt.dtb
+          fi
+          ls -lh 510_qcdt.dtb
+
+          cd work_510
+          cp ../510_qcdt.dtb dtb
+          ../magiskboot repack boot.img new-boot-510-qcdt.img
+          echo "=== VERIFY QCDT REPACK ==="
+          mkdir -p ../work_verify/qcdt
+          cp new-boot-510-qcdt.img ../work_verify/qcdt/
+          cd ../work_verify/qcdt
+          ../../magiskboot unpack new-boot-510-qcdt.img | grep -E "HEADER_VER|KERNEL_SZ|KERNEL_DTB_SZ|KERNEL_FMT|RAMDISK_FMT" || true
+          ls -lh dtb 2>/dev/null || true
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -139,4 +300,8 @@ jobs:
           name: boot-whyred-outputs
           path: |
             work_stock/new-boot-stock.img
-            work_510/new-boot-510.img
+            work_510/new-boot-510-raw.img
+            work_510/new-boot-510-qcdt.img
+            work_stock/stock_first.dts
+            work_510/510.dts
+            work_510/510_with_ids.dts
