@@ -35,18 +35,11 @@ jobs:
         run: |
           make O=out-whyred-ack ARCH=arm64 whyred_ack_defconfig
 
-      - name: Build Kernel + DTB
+      - name: Build Kernel (Image.gz-dtb)
         run: |
           make O=out-whyred-ack ARCH=arm64 LLVM=1 LLVM_IAS=1 \
             CROSS_COMPILE=aarch64-linux-gnu- LOCALVERSION= -j$(nproc) \
-            Image.gz qcom/sdm636-xiaomi-whyred.dtb
-
-      - name: Combine Image.gz-dtb
-        run: |
-          cat out-whyred-ack/arch/arm64/boot/Image.gz \
-              out-whyred-ack/arch/arm64/boot/dts/qcom/sdm636-xiaomi-whyred.dtb \
-              > Image.gz-dtb
-          ls -lh Image.gz-dtb
+            Image.gz-dtb
 
       - name: Setup AnyKernel3
         run: |
@@ -55,7 +48,8 @@ jobs:
           rm -f ak3/Image* ak3/zImage* ak3/dtb* ak3/Image.gz-dtb
           rm -rf ak3/modules
 
-          cp Image.gz-dtb ak3/Image.gz-dtb
+          # Copy hasil build yang sudah benar
+          cp out-whyred-ack/arch/arm64/boot/Image.gz-dtb ak3/Image.gz-dtb
 
           cat > ak3/anykernel.sh << 'EOF'
           properties() { '
@@ -71,9 +65,9 @@ jobs:
           supported.patchlevels=
           '; }
 
-          block=/dev/block/bootdevice/by-name/boot;
-          is_slot_device=0;
-          ramdisk_compression=auto;
+          BLOCK=auto;
+          IS_SLOT_DEVICE=0;
+          RAMDISK_COMPRESSION=auto;
           EOF
 
           echo "=== isi folder ak3 ==="
@@ -91,10 +85,8 @@ jobs:
           echo "=== isi zip ==="
           unzip -l kernel-5.10-whyred-ak3-test.zip
 
-      - name: Upload flashable zip + raw Image.gz-dtb
+      - name: Upload flashable zip
         uses: actions/upload-artifact@v4
         with:
           name: kernel-5.10-whyred-test
-          path: |
-            kernel-5.10-whyred-ak3-test.zip
-            Image.gz-dtb
+          path: kernel-5.10-whyred-ak3-test.zip
