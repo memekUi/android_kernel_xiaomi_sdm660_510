@@ -177,7 +177,7 @@ jobs:
           ../magiskboot unpack boot.img
           ../magiskboot unpack -h boot.img
 
-          sed -i -E '/^cmdline=/{s/ sched_enable_hmp=1 sched_enable_power_aware=1//; s/$/ console=tty0 ignore_loglevel clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=5/}' header
+          sed -i -E '/^cmdline=/{s/ sched_enable_hmp=1 sched_enable_power_aware=1//; s/$/ console=tty0 ignore_loglevel clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=0/}' header
 
           echo "--- header cmdline ---"
           grep -i cmdline header || true
