@@ -1,9 +1,7 @@
-name: Build & Repack Kernel 5.10 Whyred
+name: Build 4.19 Whyred Non-Dynamic
 
 on:
   workflow_dispatch:
-  push:
-    branches: [ 5.10 ]
 
 jobs:
   build:
@@ -18,80 +16,82 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y bc bison build-essential ccache curl flex \
-            g++-multilib gcc-multilib git gnupg gperf libncurses5-dev \
-            libssl-dev python3 rsync unzip zip libelf-dev cpio kmod \
-            device-tree-compiler
+            git gnupg gperf libncurses5-dev libssl-dev python3 rsync unzip zip \
+            libelf-dev cpio kmod device-tree-compiler gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
 
-      - name: Setup NDK r27d
+      - name: Setup NDK r27d (Clang/LLD)
         run: |
           wget -q https://dl.google.com/android/repository/android-ndk-r27d-linux.zip
           unzip -q android-ndk-r27d-linux.zip
           echo "ANDROID_NDK=$PWD/android-ndk-r27d" >> $GITHUB_ENV
+          echo "$PWD/android-ndk-r27d/toolchains/llvm/prebuilt/linux-x86_64/bin" >> $GITHUB_PATH
 
-      - name: Setup toolchain path
+      - name: Generate defconfig
         run: |
-          echo "$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin" >> $GITHUB_PATH
+          export PATH="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+          COMMON="ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip"
 
-      - name: Generate defconfig + patch critical config
-        run: |
-          make O=out-whyred-ack ARCH=arm64 whyred_ack_defconfig
+          if [ -f arch/arm64/configs/vendor/whyred-perf_defconfig ]; then
+            DEF=vendor/whyred-perf_defconfig
+          elif [ -f arch/arm64/configs/whyred-perf_defconfig ]; then
+            DEF=whyred-perf_defconfig
+          else
+            echo "Defconfig whyred tidak ditemukan!"
+            find arch/arm64/configs -iname "*whyred*"
+            exit 1
+          fi
+          echo "Using defconfig: $DEF"
 
-          ./scripts/config --file out-whyred-ack/.config \
-            --set-str CMDLINE "console=ttyMSM0,115200,n8 console=tty0" \
+          make O=out $COMMON $DEF
+
+          sed -i '/CONFIG_LTO_CLANG/d; /CONFIG_LTO=/d; /CONFIG_CFI_CLANG/d; /CONFIG_CFI_PERMISSIVE/d' out/.config
+          ./scripts/config --file out/.config \
+            --disable LTO_CLANG --disable LTO --disable CFI_CLANG \
+            --disable WERROR \
+            --enable CMDLINE_EXTEND \
             --disable CMDLINE_FORCE \
-            --enable CMDLINE_FROM_BOOTLOADER \
-            --enable EXT4_FS \
-            --enable F2FS_FS \
-            --enable MMC \
-            --enable MMC_BLOCK \
-            --enable MMC_SDHCI \
-            --enable MMC_SDHCI_MSM \
-            --enable DRM \
-            --disable DRM_MSM \
-            --enable BLK_DEV_INITRD \
-            --enable RD_GZIP \
-            --enable ANDROID_BINDER_IPC \
-            --enable DEVTMPFS \
-            --enable TMPFS \
-            --enable PSTORE \
-            --enable PSTORE_RAM \
-            --enable PSTORE_CONSOLE \
-            --enable PSTORE_PMSG \
-            --enable FB \
-            --enable FB_SIMPLE \
-            --enable VT \
-            --enable VT_CONSOLE \
-            --enable HW_CONSOLE \
-            --enable DUMMY_CONSOLE \
-            --enable FRAMEBUFFER_CONSOLE \
-            --enable FONT_8x16 \
-            --enable SERIAL_MSM \
-            --enable SERIAL_MSM_CONSOLE \
-            --enable ARCH_QCOM \
-            --enable PINCTRL_MSM \
-            --enable QCOM_SMD_RPM \
-            --enable REGULATOR_QCOM_SMD_RPM \
-            --enable SPMI_MSM_PMIC_ARB \
-            --enable MFD_SPMI_PMIC \
-            --enable QCOM_SPMI_REGULATOR \
-            --enable QCOM_SCM \
-            --enable QCOM_SMEM \
-            --enable USB_DWC3 \
-            --enable USB_DWC3_QCOM \
-            --enable PHY_QCOM_QUSB2 \
-            --enable USB_STORAGE || true
+            --enable PSTORE --enable PSTORE_RAM --enable PSTORE_CONSOLE --enable PSTORE_PMSG \
+            --enable FB --enable FB_SIMPLE --enable VT --enable VT_CONSOLE \
+            --enable HW_CONSOLE --enable DUMMY_CONSOLE --enable FRAMEBUFFER_CONSOLE --enable FONT_8x16 \
+            --enable EXT4_FS --enable F2FS_FS \
+            --enable MMC --enable MMC_BLOCK --enable MMC_SDHCI --enable MMC_SDHCI_MSM \
+            --enable DRM --enable DRM_MSM \
+            --enable BLK_DEV_INITRD --enable RD_GZIP --enable ANDROID_BINDER_IPC --enable DEVTMPFS --enable TMPFS || true
 
-          make O=out-whyred-ack ARCH=arm64 olddefconfig
+          make O=out $COMMON olddefconfig
 
-      - name: Check critical config
+          echo "=== Check critical config ==="
+          grep -E "CONFIG_CMDLINE|CONFIG_LTO|CONFIG_FB_SIMPLE|CONFIG_FRAMEBUFFER_CONSOLE|CONFIG_VT=|CONFIG_VT_CONSOLE|CONFIG_PSTORE|CONFIG_MMC_SDHCI_MSM|CONFIG_DRM_MSM|CONFIG_EXT4_FS|CONFIG_F2FS_FS" out/.config || true
+
+      - name: Build Kernel + DTB + Modules
         run: |
-          grep -E "CONFIG_CMDLINE|CONFIG_FB_SIMPLE|CONFIG_VT=|CONFIG_VT_CONSOLE|CONFIG_FRAMEBUFFER_CONSOLE|CONFIG_FONT_8x16|CONFIG_PSTORE|CONFIG_SERIAL_MSM_CONSOLE|CONFIG_QCOM_SCM|CONFIG_QCOM_SMEM|CONFIG_MMC_SDHCI_MSM" out-whyred-ack/.config || true
+          export PATH="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+          COMMON="ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip"
+          KCFLAGS="-Wno-error -Wno-unknown-warning-option -Wno-implicit-function-declaration -Wno-int-conversion -Wno-incompatible-pointer-types -Wno-incompatible-function-pointer-types"
 
-      - name: Build Kernel + DTB
-        run: |
-          make O=out-whyred-ack ARCH=arm64 LLVM=1 LLVM_IAS=1 \
-            CROSS_COMPILE=aarch64-linux-gnu- LOCALVERSION= -j$(nproc) \
-            Image.gz qcom/sdm636-xiaomi-whyred.dtb
+          WHYRED_DTS=$(find arch/arm64/boot/dts -iname "*whyred*.dts" | head -n 1)
+          echo "Found whyred dts: $WHYRED_DTS"
+          if [ -z "$WHYRED_DTS" ]; then
+            echo "DTS whyred tidak ditemukan!"
+            exit 1
+          fi
+          REL_DTS=${WHYRED_DTS#arch/arm64/boot/dts/}
+          REL_DTB="${REL_DTS%.dts}.dtb"
+          echo "DTB target: $REL_DTB"
+
+          echo "=== Build Image.gz + DTB + modules ==="
+          make O=out $COMMON KCFLAGS="$KCFLAGS" -j$(nproc) Image.gz "$REL_DTB" modules
+
+          if [ ! -f out/arch/arm64/boot/Image.gz ] && [ -f out/arch/arm64/boot/Image ]; then
+            gzip -c out/arch/arm64/boot/Image > out/arch/arm64/boot/Image.gz
+          fi
+
+          echo "=== Output checks ==="
+          ls -lh out/arch/arm64/boot/Image.gz
+          find out/arch/arm64/boot/dts -iname "*whyred*.dtb"
+          mkdir -p out_modules
+          find out -name "*.ko" -exec cp -f {} out_modules/ \;
+          echo "Jumlah .ko: $(ls -1 out_modules/*.ko 2>/dev/null | wc -l)"
 
       - name: Setup magiskboot
         run: |
@@ -100,18 +100,12 @@ jobs:
           mv libmagiskboot.so magiskboot
           chmod +x magiskboot
 
-      - name: Diagnose & Repack
+      - name: Repack boot.img non-dynamic
         run: |
           set -e
-          rm -rf work_stock work_510
-          mkdir -p work_stock work_510
+          rm -rf work && mkdir -p work
 
-          tar -xzf .github/workflows/boot.tar.gz -C work_stock
-          if [ ! -f work_stock/boot.img ] && [ -f work_stock/BOOT.emmc.win ]; then
-            mv work_stock/BOOT.emmc.win work_stock/boot.img
-          fi
-          cp work_stock/boot.img work_510/boot.img
-
+          # Inline qcdt_tool.py di root repo (sementara)
           cat > qcdt_tool.py << 'PYEOF'
           import sys, struct
           FDT_MAGIC = b"\xd0\x0d\xfe\xed"
@@ -149,80 +143,126 @@ jobs:
               props=[]
               for l in open(stock_dts):
                   s=l.strip()
-                  if s.startswith(("qcom,msm-id","qcom,board-id","qcom,pmic-id")): props.append(l.rstrip())
-              out=[]; ins=False; have=open(target_dts).read()
+                  if s.startswith(("qcom,msm-id","qcom,board-id","qcom,pmic-id")):
+                      props.append(l.rstrip())
+              out=[]; ins=False
               for l in open(target_dts).read().splitlines():
+                  s=l.strip()
+                  if s.startswith(("qcom,msm-id","qcom,board-id","qcom,pmic-id")):
+                      continue
                   out.append(l)
-                  if not ins and l.strip()=="/ {":
-                      for p in props:
-                          if p.strip().split("=")[0].strip() not in have: out.append(p)
+                  if not ins and s in ("/ {", "/{"):
+                      out.extend(props)
                       ins=True
-              open(out_dts,"w").write("\n".join(out)+"\n"); print(f"Injected: {props}")
+              open(out_dts,"w").write("\n".join(out)+"\n")
+              print(f"Injected stock IDs: {props}")
           cmd=sys.argv[1]
           if cmd=="extract": extract_first(open(sys.argv[2],"rb").read(), sys.argv[3])
           elif cmd=="wrap": wrap_qcdt(sys.argv[2],sys.argv[3],sys.argv[4])
           elif cmd=="inject": inject_ids(sys.argv[2],sys.argv[3],sys.argv[4])
           PYEOF
 
-          echo "=== UNPACK STOCK ==="
-          cd work_stock
-          ../magiskboot unpack boot.img
-          ls -lh kernel kernel_dtb ramdisk.cpio
-
-          python3 ../qcdt_tool.py extract kernel_dtb stock_first.dtb
-          dtc -I dtb -O dts stock_first.dtb > stock_first.dts 2>/dev/null || true
-
-          echo "=== PREPARE 5.10 REPACK ==="
-          cd ../work_510
-          ../magiskboot unpack boot.img
-          ../magiskboot unpack -h boot.img
-
-          sed -i -E '/^cmdline=/{s/ sched_enable_hmp=1 sched_enable_power_aware=1//; s/$/ console=tty0 ignore_loglevel clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=0/}' header
-
-          echo "--- header cmdline ---"
-          grep -i cmdline header || true
-
-          rm -f kernel kernel_dtb
-          cp ../out-whyred-ack/arch/arm64/boot/Image.gz kernel
-          cp ../out-whyred-ack/arch/arm64/boot/dts/qcom/sdm636-xiaomi-whyred.dtb kernel_dtb
-
-          dtc -I dtb -O dts kernel_dtb > 510.dts 2>/dev/null
-          echo "--- 510 DTB nodes ---"
-          grep -E "ramoops|splash_region|simple-framebuffer|no-map|arm,armv8-timer" 510.dts | head -n 40 || true
-
-          echo "=== BUILD QCDT 5.10 ==="
-          cd ..
-          python3 qcdt_tool.py inject work_stock/stock_first.dts work_510/510.dts 510_with_ids.dts
-          dtc -I dts -O dtb -o 510_with_ids.dtb 510_with_ids.dts
-          if head -c 4 work_stock/kernel_dtb | grep -q "QCDT"; then
-            python3 qcdt_tool.py wrap work_stock/kernel_dtb 510_with_ids.dtb 510_qcdt.dtb
-          else
-            cp 510_with_ids.dtb 510_qcdt.dtb
+          tar -xzf boot.tar.gz -C work
+          if [ ! -f work/boot.img ] && [ -f work/BOOT.emmc.win ]; then
+            mv work/BOOT.emmc.win work/boot.img
           fi
 
-          cd work_510
-          cp ../510_qcdt.dtb kernel_dtb
-          ../magiskboot repack boot.img new-boot-510-qcdt-pstore.img
-          ls -lh new-boot-510-qcdt-pstore.img
+          cd work
+          ../magiskboot unpack boot.img
+          ls -lh kernel kernel_dtb ramdisk.cpio
+          cp kernel_dtb stock_kernel_dtb
+          cp kernel stock_kernel
 
-      - name: Repack boot reader 4.4 (ramoops)
-        run: |
-          set -e
-          mkdir -p work_reader
-          cp work_stock/boot.img work_reader/boot.img
-          cd work_reader
-          ../magiskboot unpack -h boot.img
-          sed -i -E '/^cmdline=/{s/ (earlycon|msm_rtb\.filter|ehci-hcd\.park|user_debug|androidboot\.console)=[^ ]*//g; s/$/ ramoops.mem_address=0xa0000000 ramoops.mem_size=0x400000 ramoops.record_size=0x20000 ramoops.console_size=0x20000 ramoops.pmsg_size=0x20000 ramoops.ftrace_size=0/}' header
-          grep '^cmdline=' header
-          ../magiskboot repack boot.img boot-reader.img
+          DTB=$(find ../out/arch/arm64/boot/dts -iname "*whyred*.dtb" | head -n 1)
+          echo "Using 4.19 DTB: $DTB"
+          ls -lh "$DTB"
 
-      - name: Upload artifacts
+          cat > ../patch_419.py << 'PYEOF'
+          import re, sys
+          in_path, out_path = sys.argv[1], sys.argv[2]
+          s = open(in_path).read()
+
+          s = re.sub(r'(memory\s*\{[^}]*?reg\s*=\s*<)[^>]+(>;)',
+                     r'\g<1>0x00 0x80000000 0x01 0x00\g<2>', s, flags=re.S)
+
+          ramoops_new = '''ramoops {
+			status = "okay";
+			compatible = "ramoops";
+			no-map;
+			reg = <0x00 0xa0000000 0x00 0x400000>;
+			record-size = <0x20000>;
+			console-size = <0x100000>;
+			pmsg-size = <0x100000>;
+			max-reason = <0x4>;
+		};'''
+          s = re.sub(r'ramoops\s*\{[^}]*\};', ramoops_new, s, count=1, flags=re.S)
+
+          def fix_splash(m):
+              b = m.group(0)
+              b = re.sub(r'(0x00 0x9d400000 0x00 )0x[0-9a-fA-F]+', r'\g<1>0x2c00000', b)
+              return b
+          s = re.sub(r'[a-zA-Z0-9_,@-]+\s*\{[^{}]*0x00 0x9d400000[^{}]*\};', fix_splash, s, flags=re.S)
+
+          if 'simple-framebuffer' not in s:
+              fb = '''
+	framebuffer@9d400000 {
+		compatible = "simple-framebuffer";
+		reg = <0x0 0x9d400000 0x0 0x8e6200>;
+		width = <1080>;
+		height = <2160>;
+		stride = <4320>;
+		format = "a8r8g8b8";
+		status = "okay";
+	};
+'''
+              s = s.replace('/ {', '/ {' + fb, 1)
+
+          def fix_bootargs(m):
+              val = m.group(1).replace('quiet', '').strip()
+              extra = "console=ttyMSM0,115200,n8 console=tty0 fbcon=map:0 ignore_loglevel loglevel=8"
+              if 'console=tty0' not in val:
+                  val = (val + ' ' + extra).strip()
+              return f'bootargs = "{val}";'
+          s = re.sub(r'bootargs\s*=\s*"([^"]*)";', fix_bootargs, s, count=1)
+
+          open(out_path, 'w').write(s)
+          print("Patched DTS written to", out_path)
+          PYEOF
+
+          dtc -I dtb -O dts "$DTB" > 419_raw.dts 2>/dev/null || true
+          python3 ../patch_419.py 419_raw.dts 419_patched.dts
+          dtc -I dts -O dtb -o 419_patched.dtb 419_patched.dts
+
+          python3 ../qcdt_tool.py extract stock_kernel_dtb stock_first.dtb
+          dtc -I dtb -O dts stock_first.dtb > stock_first.dts 2>/dev/null || true
+          python3 ../qcdt_tool.py inject stock_first.dts 419_patched.dts 419_ids.dts
+          dtc -I dts -O dtb -o 419_ids.dtb 419_ids.dts
+
+          if head -c 4 stock_kernel_dtb | grep -q "QCDT"; then
+            python3 ../qcdt_tool.py wrap stock_kernel_dtb 419_ids.dtb 419_qcdt.dtb
+          else
+            cp 419_ids.dtb 419_qcdt.dtb
+          fi
+
+          if [ -f header ]; then
+            if grep -qE "^cmdline[[:space:]]*=" header; then
+              sed -i -E 's|^cmdline[[:space:]]*=.*|& console=tty0 fbcon=map:0 ignore_loglevel loglevel=8|' header
+            else
+              echo "cmdline=console=ttyMSM0,115200,n8 console=tty0 fbcon=map:0 ignore_loglevel loglevel=8" >> header
+            fi
+          fi
+
+          cp ../out/arch/arm64/boot/Image.gz kernel
+          cp 419_qcdt.dtb kernel_dtb
+          ../magiskboot repack boot.img new-boot-419-nondyn.img
+          ls -lh new-boot-419-nondyn.img
+
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: boot-whyred-pstore-outputs
+          name: boot-419-nondyn
           path: |
-            work_510/new-boot-510-qcdt-pstore.img
-            work_reader/boot-reader.img
-            work_stock/stock_first.dts
-            work_510/510.dts
-            work_510/510_with_ids.dts
+            work/new-boot-419-nondyn.img
+            work/419_patched.dts
+            work/stock_first.dts
+            out_modules/
